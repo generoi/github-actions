@@ -125,7 +125,7 @@ jobs:
             # banner stalls occasionally exceed; use 15s and retry up to 3x.
             keys=""
             for attempt in 1 2 3; do
-              if keys=$(ssh-keyscan -T 15 -p "$port" "$host") && [ -n "$keys" ]; then
+              if keys=$(ssh-keyscan -T 15 -p "$port" "$host") && printf '%s\n' "$keys" | grep -q '^[^#[:space:]]'; then
                 break
               fi
               keys=""
