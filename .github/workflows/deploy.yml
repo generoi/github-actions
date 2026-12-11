@@ -115,12 +115,30 @@ jobs:
           SSH_KNOWN_HOSTS: ${{ inputs.ssh_known_hosts }}
           DEPLOY_ENV: ${{ inputs.environment }}
         run: |
+          mkdir -p ~/.ssh
           if [ -n "$SSH_KNOWN_HOSTS" ]; then
             echo "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
           else
-            ssh-keyscan \
-              -p $(yq ".env[\"@${DEPLOY_ENV}\"].port // 22" robo.yml) \
-              $(yq ".env[\"@${DEPLOY_ENV}\"].host" robo.yml) >> ~/.ssh/known_hosts
+            port=$(yq ".env[\"@${DEPLOY_ENV}\"].port // 22" robo.yml)
+            host=$(yq ".env[\"@${DEPLOY_ENV}\"].host" robo.yml)
+            # Default ssh-keyscan timeout is 5s, which transient Kinsta SSH
+            # banner stalls occasionally exceed; use 15s and retry up to 3x.
+            keys=""
+            for attempt in 1 2 3; do
+              if keys=$(ssh-keyscan -T 15 -p "$port" "$host") && [ -n "$keys" ]; then
+                break
+              fi
+              keys=""
+              if [ "$attempt" -lt 3 ]; then
+                echo "ssh-keyscan attempt $attempt failed for ${host}:${port}; retrying..." >&2
+                sleep $((attempt * 2))
+              fi
+            done
+            if [ -z "$keys" ]; then
+              echo "::error::ssh-keyscan failed for ${host}:${port} after 3 attempts" >&2
+              exit 1
+            fi
+            printf '%s\n' "$keys" >> ~/.ssh/known_hosts
           fi
 
       - name: Run tests
