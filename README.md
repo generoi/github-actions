@@ -79,6 +79,43 @@ jobs:
       smoke_grep: 'app/themes/gds/public/scripts/app.js'
 ```
 
+### Caching compiled frontend builds
+
+`test.yml` and `deploy.yml` accept an optional `theme_build_paths` input — a
+newline-separated list of compiled frontend output directories relative to the
+repo root (for example `web/app/themes/wp-gds-theme/build`, or multiple
+workspace package build dirs):
+
+```yaml
+with:
+  theme_build_paths: |
+    web/app/themes/gds/build
+    web/app/themes/herrforsnat/build
+    web/app/plugins/wp-teliatunnus/build
+    web/app/plugins/wp-spot-prices/build
+```
+
+`setup` hashes every input on the bare checkout before any cache is restored
+(`setup/theme-build-hash.sh`): root lockfiles, `package.json`, `.nvmrc`,
+`pnpm-workspace.yaml`, root bundler configs (`webpack.*`, `vite.config.*`,
+`bud.config.*`, `postcss.config.*`, `tailwind.config.*`, `tsconfig*.json`),
+and every git-tracked file under each output path's package directory
+(excluding `node_modules/`, `vendor/`, `storage/`, `composer.*`, and the output
+directory itself). Root `composer.lock` is excluded so PHP/plugin updates hit
+the build cache; sites whose bundler reads files outside those directories can
+pass `theme_build_extra_inputs`.
+
+The cache uses an **exact key match only** (no `restore-keys`), verifies every
+restored directory is non-empty, and shares the same key between `test.yml` and
+`deploy.yml`:
+
+- In `test.yml`, a cache hit skips `composer build` and runs only
+  `composer install` (plus `composer theme:install` when present) and
+  `$NODE_PACKAGE_MANAGER install` for linting.
+- In `deploy.yml`, a cache hit sets `DEPLOYER_THEME_BUILD_CACHE_HIT=1` and
+  `DEPLOYER_THEME_BUILD_PATHS`, while a miss sets `DEPLOYER_THEME_BUILD_EXPORT=1`
+  (paired with `generoi/deployer-genero`'s `build.php`).
+
 ### Changelogs for `wp-plugin/*`
 
 Dependabot renders release notes for every github-sourced package and nothing at

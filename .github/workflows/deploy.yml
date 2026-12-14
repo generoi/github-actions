@@ -29,6 +29,22 @@ on:
           How the deploy purges the page caches: auto, none, soft or hard (see
           deployer-genero's purge.php). Empty, or `default`, keeps the mode the
           repo's deploy.php sets.
+      theme_build_paths:
+        type: string
+        default: ''
+        description: >
+          Optional newline-separated list of compiled frontend output
+          directories relative to the repo root (e.g.
+          'web/app/themes/wp-gds-theme/build'). Enables exact-hash caching of
+          compiled assets across deploys and CI: Test (requires
+          generoi/deployer-genero build.php cache support).
+      theme_build_extra_inputs:
+        type: string
+        default: ''
+        description: >
+          Optional newline-separated list of extra files or directories to
+          include in the theme build cache hash (for themes whose bundler reads
+          files outside their package directory and root configs).
     secrets:
       DEPLOY_SSH_PRIVATE_KEY:
         required: true
@@ -76,6 +92,7 @@ jobs:
           ssh-private-key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
 
       - name: Setup project
+        id: setup
         uses: generoi/github-actions/setup@v2
         with:
           npm_fontawesome_auth_token: ${{ secrets.NPM_FONTAWESOME_AUTH_TOKEN }}
@@ -86,6 +103,8 @@ jobs:
           # node_modules — deployer installs in its own build_path — so the
           # ~255 MB restore is dead weight.
           node_modules_cache: ${{ inputs.run_tests && 'always' || 'skip' }}
+          theme_build_paths: ${{ inputs.theme_build_paths }}
+          theme_build_extra_inputs: ${{ inputs.theme_build_extra_inputs }}
 
       # Composer is always needed — dep and robo live in vendor/bin. npm is only
       # needed because composer test lints the front end, so it follows run_tests.
@@ -150,6 +169,9 @@ jobs:
           DEPLOY_ENV: ${{ inputs.environment }}
           LOG_LEVEL: ${{ inputs.log_level }}
           PURGE: ${{ inputs.purge }}
+          DEPLOYER_THEME_BUILD_CACHE_HIT: ${{ steps.setup.outputs.theme_build_cache_hit == 'true' && '1' || '0' }}
+          DEPLOYER_THEME_BUILD_EXPORT: ${{ inputs.theme_build_paths != '' && steps.setup.outputs.theme_build_cache_hit != 'true' && '1' || '0' }}
+          DEPLOYER_THEME_BUILD_PATHS: ${{ inputs.theme_build_paths }}
         run: |
           if [ -n "$PURGE" ] && [ "$PURGE" != default ]; then
             ./vendor/bin/dep deploy "$DEPLOY_ENV" "$LOG_LEVEL" -o "purge=$PURGE"

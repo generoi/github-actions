@@ -59,6 +59,31 @@ inputs:
       build_path. The restore is ~255 MB and ~23s.
     required: false
     default: 'always'
+  theme_build_paths:
+    description: >
+      Optional newline-separated list of compiled frontend output directories
+      relative to the repo root (e.g. 'web/app/themes/wp-gds-theme/build').
+      When set, restores (and on miss, saves) those directories under an exact
+      SHA-256 hash of all build inputs (package trees, root lockfiles, Node
+      version, and root bundler configs — excluding composer.lock so PHP-only
+      updates hit). Empty (default) disables the cache.
+    required: false
+    default: ''
+  theme_build_extra_inputs:
+    description: >
+      Optional newline-separated list of extra files or directories to include
+      in the theme build cache hash, for sites whose bundler reads files
+      outside the package directories and root configs (e.g. composer.lock).
+    required: false
+    default: ''
+
+outputs:
+  theme_build_cache_hit:
+    description: "'true' when every path in theme_build_paths was restored from an exact cache hit and verified non-empty"
+    value: ${{ steps.verify-theme-build-cache.outputs.hit }}
+  theme_build_hash:
+    description: 'Exact SHA-256 input hash used for the theme build cache key (empty when disabled)'
+    value: ${{ steps.cache-keys.outputs.theme_build_hash }}
 
 runs:
   using: 'composite'
@@ -77,18 +102,31 @@ runs:
     # and its 188 MiB entries were dead weight. Computing the hashes here, off
     # the bare checkout, makes every key independent of restore order.
     - name: Compute cache keys
+      id: cache-keys
       shell: bash
+      env:
+        THEME_BUILD_PATHS: ${{ inputs.theme_build_paths }}
+        THEME_BUILD_EXTRA_INPUTS: ${{ inputs.theme_build_extra_inputs }}
       run: |
         echo "COMPOSER_LOCK_HASH=${{ hashFiles('**/composer.lock') }}" >> "$GITHUB_ENV"
         if [ -f pnpm-lock.yaml ]; then
+          pm=pnpm
           echo "NODE_PACKAGE_MANAGER=pnpm" >> "$GITHUB_ENV"
           echo "NODE_LOCK_HASH=${{ hashFiles('**/pnpm-lock.yaml') }}" >> "$GITHUB_ENV"
           echo "NODE_MODULES_CACHE_KEY=${{ runner.os }}-pnpm-node-modules-${{ hashFiles('**/pnpm-lock.yaml') }}" >> "$GITHUB_ENV"
         else
+          pm=npm
           echo "NODE_PACKAGE_MANAGER=npm" >> "$GITHUB_ENV"
           echo "NODE_LOCK_HASH=${{ hashFiles('**/package-lock.json') }}" >> "$GITHUB_ENV"
           # Keep the pre-pnpm key shape so existing npm repo caches stay valid.
           echo "NODE_MODULES_CACHE_KEY=${{ runner.os }}-node-modules-${{ hashFiles('**/package-lock.json') }}" >> "$GITHUB_ENV"
+        fi
+        if [ -n "$THEME_BUILD_PATHS" ]; then
+          theme_hash=$(NODE_PACKAGE_MANAGER="$pm" "${{ github.action_path }}/theme-build-hash.sh")
+          echo "THEME_BUILD_HASH=$theme_hash" >> "$GITHUB_ENV"
+          echo "theme_build_hash=$theme_hash" >> "$GITHUB_OUTPUT"
+        else
+          echo "theme_build_hash=" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Setup Node
@@ -221,3 +259,39 @@ runs:
       with:
         path: '**/node_modules'
         key: ${{ env.NODE_MODULES_CACHE_KEY }}
+
+    # Exact-key cache for compiled frontend output directories (build/, public/,
+    # dist/). Never add restore-keys: a prefix hit would restore stale assets
+    # built from different sources or lockfiles. On a miss, the caller builds
+    # them into the workspace (or deployer exports them back from build_path)
+    # and actions/cache saves them at job end if the job succeeds.
+    - name: Theme build cache
+      id: theme-build-cache
+      if: inputs.theme_build_paths != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.theme_build_paths }}
+        key: ${{ runner.os }}-theme-build-v1-${{ env.THEME_BUILD_HASH }}
+
+    - name: Verify theme build cache
+      id: verify-theme-build-cache
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.theme-build-cache.outputs.cache-hit }}
+        THEME_BUILD_PATHS: ${{ inputs.theme_build_paths }}
+      run: |
+        hit=false
+        if [ "$CACHE_HIT" = "true" ] && [ -n "$THEME_BUILD_PATHS" ]; then
+          hit=true
+          while IFS= read -r dir || [ -n "$dir" ]; do
+            dir=$(printf '%s' "$dir" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s|^\(\./\)*||; s:/*$::')
+            [ -z "$dir" ] && continue
+            if [ ! -d "$dir" ] || [ -z "$(find "$dir" \( -type f -o -type l \) -print -quit 2>/dev/null)" ]; then
+              echo "::warning::Theme build cache hit, but '$dir' is missing or empty; forcing rebuild"
+              hit=false
+              break
+            fi
+          done <<< "$THEME_BUILD_PATHS"
+        fi
+        echo "hit=$hit" >> "$GITHUB_OUTPUT"
+        echo "THEME_BUILD_CACHE_HIT=$hit" >> "$GITHUB_ENV"

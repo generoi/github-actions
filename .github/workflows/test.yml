@@ -21,6 +21,23 @@ on:
       env_vars:
         type: string
         default: ''
+      theme_build_paths:
+        type: string
+        default: ''
+        description: >
+          Optional newline-separated list of compiled frontend output
+          directories relative to the repo root (e.g.
+          'web/app/themes/wp-gds-theme/build'). On an exact input-hash cache
+          hit, skips `composer build` and installs only Composer + Node
+          dependencies for linting; on a miss, runs `composer install:development`
+          and saves the built directories for future CI: Test and Deploy runs.
+      theme_build_extra_inputs:
+        type: string
+        default: ''
+        description: >
+          Optional newline-separated list of extra files or directories to
+          include in the theme build cache hash (for themes whose bundler reads
+          files outside their package directory and root configs).
     secrets:
       NPM_FONTAWESOME_AUTH_TOKEN:
         required: true
@@ -60,6 +77,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup project
+        id: setup
         uses: generoi/github-actions/setup@v2
         with:
           npm_fontawesome_auth_token: ${{ secrets.NPM_FONTAWESOME_AUTH_TOKEN }}
@@ -69,9 +87,25 @@ jobs:
           # composer install is a no-op here whenever the vendor cache hit, so
           # skip restoring the 288 MB download cache in that case (~11s).
           composer_download_cache: 'on-vendor-miss'
+          theme_build_paths: ${{ inputs.theme_build_paths }}
+          theme_build_extra_inputs: ${{ inputs.theme_build_extra_inputs }}
 
       - name: Install development packages
+        if: steps.setup.outputs.theme_build_cache_hit != 'true'
         run: composer install:development
+
+      # On a verified theme build cache hit, the compiled frontend assets are
+      # already restored in place under an exact input hash. Install only
+      # Composer (and optional theme:install) + Node dependencies for `composer
+      # ci` linting/unit tests, skipping the webpack/Vite/Bud build.
+      - name: Install development packages (cached frontend build)
+        if: steps.setup.outputs.theme_build_cache_hit == 'true'
+        run: |
+          composer install --no-interaction
+          if jq -e '.scripts["theme:install"]' composer.json >/dev/null 2>&1; then
+            composer theme:install --no-interaction
+          fi
+          $NODE_PACKAGE_MANAGER install
 
       - name: Run CI tests
         run: composer ci --no-interaction
