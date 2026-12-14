@@ -17,11 +17,11 @@ on:
         default: ''
       run_tests:
         type: boolean
-        default: true
+        default: false
         description: >
-          Re-run composer test before deploying. Defaults to true; set false in
-          repos where the ref being deployed has already passed CI: Test, to skip
-          the test run and the npm install that only exists to feed it.
+          Re-run composer test before deploying. Defaults to false because
+          CI: Test already gates PRs; set true in repos without PR CI to run
+          composer test (and restore/install workspace node_modules) on deploy.
       purge:
         type: string
         default: ''
@@ -84,7 +84,10 @@ jobs:
           yoast_license_token: ${{ secrets.YOAST_LICENSE_TOKEN }}
           # With run_tests: false nothing in this job touches the workspace's
           # node_modules — deployer installs in its own build_path — so the
-          # ~255 MB restore is dead weight.
+          # ~255 MB restore is dead weight. Don't cache ~/.local/share/pnpm/store
+          # for build:theme either: measured on generogrowth (run 49312810040),
+          # restoring the 245 MB store (11s) + warm install (21s) = 32s vs 30s
+          # cold (and 43s on a miss with 12s save).
           node_modules_cache: ${{ inputs.run_tests && 'always' || 'skip' }}
 
       # Composer is always needed — dep and robo live in vendor/bin. npm is only
