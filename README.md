@@ -139,6 +139,13 @@ The scheduled scan is gated on the repo's `maintenance` organization custom
 property. It runs only for `monthly`, `bi-monthly`, `quarterly` and
 `critical-only`; `hosted-only`, `none` and an **unset** property skip the run.
 
+Because GitHub still boots an `ubuntu-latest` runner (1 billed minute/day) just
+to check the property and skip, **disable the workflow in GitHub Actions on
+`hosted-only` repos** (`gh workflow disable vulnerability-scan.yml --repo
+generoi/<repo>`) and re-enable it (`gh workflow enable ...`) if the repo later
+moves onto a maintenance tier. Keep the workflow file itself unchanged so the
+in-job gate remains the safety net.
+
 That means adding the workflow to a repo is not enough — the repo also needs a
 `maintenance` value, or its nightly scan silently no-ops:
 
