@@ -36,8 +36,9 @@ inputs:
       Whether the caller installs dev dependencies into the workspace vendor/
       ('true', the default) or passes --no-dev ('false'). It selects the vendor
       cache key, because a vendor built without dev packages is not
-      interchangeable with one built with them — and the download-cache gate
-      below assumes a vendor hit means composer install has nothing to do.
+      interchangeable with one built with them — and when
+      composer_download_cache is 'on-vendor-miss', a vendor hit is assumed to
+      mean composer install has nothing to download.
       Note that deployer's own --no-dev install happens in build_path, not the
       workspace, so it does not affect this.
     required: false
@@ -45,10 +46,14 @@ inputs:
   composer_download_cache:
     description: >
       'always' (default) restores the Composer download cache unconditionally.
-      'on-vendor-miss' skips it when the vendor cache already hit, where
-      composer install is a no-op — worth ~11s a run. Deployments must keep
-      'always': deployer builds in a fresh build_path with no vendor, so it
-      needs the package zips even when the workspace vendor cache hit.
+      Bedrock repos need 'always' even on a vendor hit: vendor-cache does not
+      include web/app/plugins/*, web/app/mu-plugins/*, or WP translations, so
+      skipping the download cache forces Composer to re-download 22–45 WP
+      packages + translations over HTTP (8–18s) to avoid a 2.0–3.9s cache
+      restore. Deployments also need 'always' because deployer builds in a fresh
+      build_path with no vendor. 'on-vendor-miss' is only useful for non-Bedrock
+      repos whose packages all install inside vendor/ so a vendor hit makes
+      composer install a no-op.
     required: false
     default: 'always'
   node_modules_cache:
@@ -177,35 +182,46 @@ runs:
       run: |
         echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
 
-    # Restoring vendor is worth it: rebuilding it from the download cache costs
-    # ~18s on a Bedrock project, against ~8s to save and ~2s to restore (measured
-    # in #44, which removed this and made test runs slower).
+    # Restoring vendor + web/wp is worth it: rebuilding vendor from the download
+    # cache costs ~18s on a Bedrock project, against ~2.5s to save and ~2s to
+    # restore (measured in #44, which removed this and made test runs slower).
+    # Adding web/wp (~101 MB uncompressed, +20 MB compressed: 53 -> 73 MB,
+    # +0.05s save) skips single-threaded PHP extraction of WordPress core and
+    # cuts root composer install by another ~1.3s (7.25s -> 5.98s on
+    # generogrowth). web/wp is gitignored across Bedrock repos, immutable during
+    # CI (wp-config.php and web/app/ live outside it), and ignored by
+    # actions/cache on any repo without it. Keeping the existing key rolls out
+    # lazily as repos update composer.lock without causing a cold-cache storm.
     #
-    # Safe despite caching a build artefact: the key is exact — no restore-keys —
+    # Safe despite caching build artefacts: the key is exact — no restore-keys —
     # so a hit means composer.lock is byte-identical, and every caller runs
-    # `composer install` straight after, which reconciles vendor against the lock
-    # via installed.json and re-dumps the autoloader from the current
-    # composer.json. Don't add restore-keys: a prefix hit would restore a vendor
-    # built from a different lock, leaving composer to reconcile a delta.
+    # `composer install` straight after, which reconciles vendor and web/wp
+    # against the lock via installed.json and re-dumps the autoloader from the
+    # current composer.json. Don't add restore-keys: a prefix hit would restore
+    # a tree built from a different lock, leaving composer to reconcile a delta.
     #
-    # Restored before the download cache so that cache can be skipped when this
-    # one hits — see composer_download_cache.
+    # Restored before the download cache so non-Bedrock callers passing
+    # 'on-vendor-miss' can skip the download cache on a hit.
     - name: Composer vendor cache
       id: vendor-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: vendor
+        path: |
+          vendor
+          web/wp
         key: ${{ runner.os }}-vendor-php${{ env.PHP_VERSION }}-${{ inputs.composer_dev == 'false' && 'nodev' || 'dev' }}-${{ env.COMPOSER_LOCK_HASH }}
 
-    # ~288 MB and ~11s to restore — the most expensive entry here. Both caches
+    # ~228 MB and ~2.0–3.9s to restore (zstd + parallel download). Both caches
     # key on the composer.lock hash, so they hit and miss together; this one
     # carries restore-keys, so on a lock change it prefix-restores and hands
-    # composer nearly all the zips locally. That is when it earns its size.
+    # composer nearly all the zips locally.
     #
-    # When the vendor cache hit, composer install is a no-op ("Nothing to
-    # install") and those 11s buy nothing, so callers whose install is a no-op
-    # in the steady state pass 'on-vendor-miss'. Skipping the step also skips
-    # its save, which is correct: nothing was downloaded.
+    # On Bedrock repos this also earns its restore time on a vendor hit:
+    # web/app/plugins/*, web/app/mu-plugins/*, and WP translations live outside
+    # vendor-cache, so skipping this step forces Composer to re-download 22–45
+    # packages + translations over HTTP (8–18s across sites; 11.6s vs 7.2s on
+    # generogrowth). Only non-Bedrock callers whose packages all live in vendor/
+    # benefit from passing 'on-vendor-miss'.
     - name: Composer download cache
       if: inputs.composer_download_cache == 'always' || steps.vendor-cache.outputs.cache-hit != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
