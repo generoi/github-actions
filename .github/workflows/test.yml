@@ -194,4 +194,8 @@ jobs:
 
       - name: Run unit tests
         if: steps.has-phpunit.outputs.available == 'true'
-        run: composer phpunit
+        run: |
+          # Clear caches left by `Optimize acorn` (evaluated under the smoke-test
+          # env, usually production) so PHPUnit boots Acorn with test config.
+          ./vendor/bin/wp acorn optimize:clear 2>/dev/null || ./vendor/bin/wp acorn config:clear 2>/dev/null || true
+          composer phpunit
