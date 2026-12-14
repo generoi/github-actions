@@ -52,6 +52,16 @@ jobs:
     # we run, and the failure mode this bounds is a wedged SSH session or a
     # stalled rsync — both hang rather than exit.
     timeout-minutes: 20
+    # pnpm 11 re-verifies every lockfile entry against the npm registry on a
+    # cold store (minimumReleaseAge, trustPolicy, blockExoticSubdeps), adding
+    # ~6–10s per deploy (generogrowth 9.7s, herrfors 7.1s, solarplexius 7.2s,
+    # snellmanrecipes 5.7s; side-by-side generogrowth benchmark: 33.2s -> 26.2s,
+    # -7.0s). The lockfile being deployed was already vetted on the PR with
+    # minimumReleaseAge enabled, so trusting it here skips the redundant
+    # packument pass for both Install Node dependencies and deployer's
+    # build:theme. Ignored by npm and pnpm <= 10.
+    env:
+      pnpm_config_trust_lockfile: 'true'
     steps:
       # ubuntu-26.04 mounts /tmp as a RAM-backed tmpfs with a ~6 GB per-user
       # quota, and deployer builds the whole release in /tmp/dep-<project>, so

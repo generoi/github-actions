@@ -66,9 +66,13 @@ jobs:
           packagist_github_token: ${{ secrets.PACKAGIST_GITHUB_TOKEN }}
           composer_bot_private_key: ${{ secrets.COMPOSER_BOT_PRIVATE_KEY }}
           yoast_license_token: ${{ secrets.YOAST_LICENSE_TOKEN }}
-          # composer install is a no-op here whenever the vendor cache hit, so
-          # skip restoring the 288 MB download cache in that case (~11s).
-          composer_download_cache: 'on-vendor-miss'
+          # Keep the download cache even on a vendor hit: on Bedrock repos,
+          # vendor-cache does not include web/app/plugins/*,
+          # web/app/mu-plugins/*, or WP translations, so skipping it forced
+          # Composer to re-download 22–45 WP packages + translations over HTTP
+          # on every run (8–18s across sites; 11.6s on generogrowth), whereas
+          # restoring ~/.cache/composer/files takes only 2.0–3.9s.
+          composer_download_cache: 'always'
 
       - name: Install development packages
         run: composer install:development
