@@ -96,6 +96,8 @@ jobs:
           # node_modules — deployer installs in its own build_path — so the
           # ~255 MB restore is dead weight.
           node_modules_cache: ${{ inputs.run_tests && 'always' || 'skip' }}
+          # What deployer's install in build_path reads instead.
+          node_store_cache: 'save'
 
       # Composer is always needed — dep and robo live in vendor/bin. npm is only
       # needed because composer test lints the front end, so it follows run_tests.

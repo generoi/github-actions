@@ -64,6 +64,16 @@ inputs:
       build_path. The restore is ~255 MB and ~23s.
     required: false
     default: 'always'
+  node_store_cache:
+    description: >
+      The package manager's own download store (pnpm's store, npm's ~/.npm).
+      'restore' (default) restores it only when the node_modules cache missed,
+      so an install after a lockfile change downloads just what changed. 'save'
+      always restores it, and saves it when the lockfile changed: for deploys,
+      where deployer installs in a fresh build_path no node_modules cache
+      reaches.
+    required: false
+    default: 'restore'
 
 runs:
   using: 'composite'
@@ -95,6 +105,7 @@ runs:
           # Keep the pre-pnpm key shape so existing npm repo caches stay valid.
           echo "NODE_MODULES_CACHE_KEY=${{ runner.os }}-node-modules-${{ hashFiles('**/package-lock.json') }}" >> "$GITHUB_ENV"
         fi
+        echo "NODE_STORE_QUARTER=$(date +%Y)q$(( (10#$(date +%m) + 2) / 3 ))" >> "$GITHUB_ENV"
 
     - name: Setup Node
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -232,8 +243,41 @@ runs:
           ${{ runner.os }}-composer-php${{ env.PHP_VERSION }}-
 
     - name: Node modules cache
+      id: node-modules-cache
       if: inputs.node_modules_cache != 'skip'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: '**/node_modules'
         key: ${{ env.NODE_MODULES_CACHE_KEY }}
+
+    # Font Awesome bills what we download from npm.fontawesome.com (4 GB a month
+    # included, then $1/GB), and one install of fontawesome-pro is 65-150 MB.
+    # Deploys install in a fresh build_path, so without this each one downloads
+    # it again.
+    #
+    # Only deploys save: they run on the default branch, whose caches every PR
+    # can read, while a PR's own would be a few hundred MB nothing else can use.
+    #
+    # The restore-key is wanted here, unlike for vendor: the store is addressed
+    # by content, so an older one only saves downloads and never changes what is
+    # installed. Nothing prunes it, so the quarter in the key starts it afresh.
+    #
+    # Not named "<manager>-store": e2e.yml saves a root-only store of the same
+    # path under that key, which would count as a hit here and never be filled.
+    - name: Node package store cache
+      if: inputs.node_store_cache == 'save'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.NODE_PACKAGE_MANAGER == 'pnpm' && '~/.local/share/pnpm/store' || '~/.npm' }}
+        key: ${{ runner.os }}-${{ env.NODE_PACKAGE_MANAGER }}-workspace-store-${{ env.NODE_STORE_QUARTER }}-${{ env.NODE_LOCK_HASH }}
+        restore-keys: |
+          ${{ runner.os }}-${{ env.NODE_PACKAGE_MANAGER }}-workspace-store-${{ env.NODE_STORE_QUARTER }}-
+
+    - name: Restore the Node package store
+      if: inputs.node_store_cache != 'save' && steps.node-modules-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.NODE_PACKAGE_MANAGER == 'pnpm' && '~/.local/share/pnpm/store' || '~/.npm' }}
+        key: ${{ runner.os }}-${{ env.NODE_PACKAGE_MANAGER }}-workspace-store-${{ env.NODE_STORE_QUARTER }}-${{ env.NODE_LOCK_HASH }}
+        restore-keys: |
+          ${{ runner.os }}-${{ env.NODE_PACKAGE_MANAGER }}-workspace-store-${{ env.NODE_STORE_QUARTER }}-
