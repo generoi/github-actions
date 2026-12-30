@@ -1,0 +1,99 @@
+name: "Plugin: Tested up to"
+
+# Keeps a plugin's "Tested up to" (WordPress) and "WC tested up to" headers
+# true: when a newer version is out, the plugin's own CI runs with the header
+# bumped, and only a green run puts the bump on the branch. A red one fails
+# this run, which is the warning that the new version breaks the plugin.
+#
+# No bot token: a push made with the caller's GITHUB_TOKEN doesn't start CI,
+# but a workflow_dispatch made with it does.
+
+on:
+  workflow_call:
+    inputs:
+      ci_workflow:
+        description: "The caller's test workflow, which needs a workflow_dispatch trigger"
+        type: string
+        default: ci.yml
+
+jobs:
+  bump:
+    name: Test against the latest versions
+    runs-on: ubuntu-latest
+    # Mostly waiting for the caller's CI.
+    timeout-minutes: 45
+    # Declared here and in the caller: a reusable workflow can only narrow the
+    # caller's token, never widen it.
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: tested-up-to
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bump the headers
+        id: bump
+        run: |
+          file="${GITHUB_REPOSITORY#*/}.php"
+
+          bump() { # <header> <latest version>
+            local current latest
+            current=$(sed -nE "s/^[ *]*$1:[ ]*([0-9.]+).*/\1/p" "$file" | head -1)
+            [ -n "$current" ] || return 0 # Not a header this plugin has.
+            latest=$(grep -oE '^[0-9]+\.[0-9]+' <<<"$2") || { echo "::error::No version found for $1"; return 1; }
+            [ "$(printf '%s\n' "$current" "$latest" | sort -V | tail -1)" != "$current" ] || return 0
+            sed -i -E "s/^([ *]*$1:[ ]*)[0-9.]+/\1$latest/" "$file"
+            echo "$1 $latest" >> "$RUNNER_TEMP/bumped"
+          }
+
+          wp=$(curl -fsS --retry 3 https://api.wordpress.org/core/version-check/1.7/ | jq -r '.offers[0].version')
+          # Where Composer gets it, which can be a little behind wordpress.org.
+          wc=$(curl -fsS --retry 3 https://repo.wp-packages.org/p2/wp-plugin/woocommerce.json \
+            | jq -r '.packages["wp-plugin/woocommerce"][].version' | grep -E '^[0-9.]+$' | sort -V | tail -1)
+
+          bump 'Tested up to' "$wp"
+          bump 'WC tested up to' "$wc"
+
+          if [ -f "$RUNNER_TEMP/bumped" ]; then
+            echo "summary=$(paste -sd, "$RUNNER_TEMP/bumped" | sed 's/,/, /g')" >> "$GITHUB_OUTPUT"
+          else
+            echo "Already up to date."
+          fi
+
+      - name: Commit to a branch
+        if: steps.bump.outputs.summary
+        id: commit
+        env:
+          SUMMARY: ${{ steps.bump.outputs.summary }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore: $SUMMARY" -- "${GITHUB_REPOSITORY#*/}.php"
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Run the plugin's CI
+        if: steps.bump.outputs.summary
+        env:
+          WORKFLOW: ${{ inputs.ci_workflow }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          gh workflow run "$WORKFLOW" --ref "$BRANCH"
+          for _ in $(seq 30); do
+            sleep 5
+            id=$(gh run list --workflow "$WORKFLOW" --event workflow_dispatch --commit "$SHA" --limit 1 --json databaseId -q '.[0].databaseId')
+            [ -z "$id" ] || break
+          done
+          [ -n "$id" ] || { echo "::error::$WORKFLOW didn't start"; exit 1; }
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+          echo "$url" >> "$GITHUB_STEP_SUMMARY"
+          gh run watch "$id" --exit-status --interval 20 > /dev/null || { echo "::error::CI fails with the new version: $url"; exit 1; }
+
+      # Refused if the branch has moved on meanwhile: the next run tries again.
+      - name: Keep the bump
+        if: steps.bump.outputs.summary
+        run: |
+          git push origin "HEAD:$GITHUB_REF_NAME"
+          git push origin --delete "$BRANCH"

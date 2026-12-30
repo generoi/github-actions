@@ -66,6 +66,7 @@ repo. It must run *after* Composer exists, since it configures through
 | `e2e.yml` | Playwright E2E tests against a URL |
 | `vulnerability-scan.yml` | WP vuln scan + Google Chat notification |
 | `plugin-changelog.yml` | Comment wp.org changelogs for changed `wp-plugin/*` |
+| `tested-up-to.yml` | Test a plugin against new WordPress and WooCommerce versions, and bump its headers |
 
 ### Usage
 
@@ -98,6 +99,37 @@ config, which is what points it at the test tables. The bootstrap:
 The package has to include `tests/`, so don't exclude it with `export-ignore`.
 See [gds-product-feeds](https://github.com/generoi/gds-product-feeds/blob/master/tests/bootstrap-site.php)
 for an example.
+
+### Tested up to
+
+`tested-up-to.yml` keeps the `Tested up to` and `WC tested up to` headers of our
+own plugins true. When a newer WordPress or WooCommerce is out, it runs the
+plugin's CI with the header bumped, and commits the bump only when that passes.
+If it doesn't, the run fails: the new version breaks the plugin.
+
+```yaml
+on:
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tested-up-to:
+    uses: generoi/github-actions/.github/workflows/tested-up-to.yml@v2
+```
+
+The plugin needs:
+
+- the headers, in `<repo name>.php`; one that isn't there is left alone
+- a `workflow_dispatch` trigger in its `ci.yml`
+- a CI that installs the latest versions: `"core": null` in `.wp-env.json`, and no
+  upper limit on `wp-plugin/woocommerce` in `composer.json` (`>=11.0`, not `^11.0`)
+
+The bump goes out with the plugin's next release.
 
 ### Changelogs for `wp-plugin/*`
 
