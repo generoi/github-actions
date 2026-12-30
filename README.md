@@ -61,7 +61,7 @@ repo. It must run *after* Composer exists, since it configures through
 
 | Workflow | Description |
 |----------|-------------|
-| `test.yml` | Lint + install WP + smoke test + phpunit |
+| `test.yml` | Lint + install WP + smoke test + phpunit + our plugins' own tests |
 | `deploy.yml` | SSH + build + test + deployer |
 | `e2e.yml` | Playwright E2E tests against a URL |
 | `vulnerability-scan.yml` | WP vuln scan + Google Chat notification |
@@ -78,6 +78,26 @@ jobs:
       multisite: true
       smoke_grep: 'app/themes/gds/public/scripts/app.js'
 ```
+
+### Plugin tests
+
+`test.yml` also runs the tests of our own plugins against the versions of
+WordPress, WooCommerce and so on that the site has locked, so a site's update PR
+shows whether they still work together. The site needs PHPUnit and nothing else.
+
+A plugin opts in with `tests/bootstrap-site.php`, beside its tests in
+`tests/Integration`. PHPUnit runs from the site's root with the site's own
+config, which is what points it at the test tables. The bootstrap:
+
+- uses the site's `vendor/` and `web/app/plugins`, and autoloads the plugin's test
+  classes, as Composer leaves out a dependency's `autoload-dev`
+- loads only the plugin and the plugins it needs, not the site's mu-plugins or
+  theme, whose effects are for the site's own tests
+- prints why and exits with 0 when the site lacks a plugin that the tests need
+
+The package has to include `tests/`, so don't exclude it with `export-ignore`.
+See [gds-product-feeds](https://github.com/generoi/gds-product-feeds/blob/master/tests/bootstrap-site.php)
+for an example.
 
 ### Changelogs for `wp-plugin/*`
 
