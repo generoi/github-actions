@@ -88,7 +88,8 @@ shows whether they still work together. The site needs PHPUnit and nothing else.
 
 A plugin opts in with `tests/bootstrap-site.php`, beside its tests in
 `tests/Integration`. PHPUnit runs from the site's root with the site's own
-config, which is what points it at the test tables. The bootstrap:
+config, which is what points it at the test tables. A library in `vendor/generoi/`
+can do the same. The bootstrap:
 
 - uses the site's `vendor/` and `web/app/plugins`, and autoloads the plugin's test
   classes, as Composer leaves out a dependency's `autoload-dev`
